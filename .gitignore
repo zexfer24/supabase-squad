@@ -1,0 +1,8 @@
+# Los valores reales viven en la pestaña Environment de Dokploy, nunca acá.
+.env
+.env.*
+!.env.example
+
+# Restos de un `docker compose up` corrido a mano en el directorio.
+volumes/db/data/
+volumes/storage/
