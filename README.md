@@ -75,6 +75,35 @@ Se hizo así para que los respalde Dokploy y para que un redespliegue que mueva
 el directorio no se lleve nada por delante. **Borrar `supabase_db_data` borra la
 base**: no hay otra copia dentro de este repositorio.
 
+## Aplicar las migraciones
+
 Las migraciones del esquema del CRM no están acá: viven en
-`supabase/migrations/` del repositorio del CRM y se aplican con
-`supabase db push`.
+`supabase/migrations/` del repositorio del CRM. Se aplican desde ese
+repositorio, apuntando a la IP **bridge** del contenedor de la base:
+
+```bash
+docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' supabase-db
+supabase db push --db-url postgresql://postgres:<POSTGRES_PASSWORD>@<ip-bridge>:5432/postgres
+```
+
+**No hace falta publicar ningún puerto para esto**, y no se debe. Aunque el
+compose no tenga `ports:`, el contenedor es alcanzable en el 5432 desde el
+propio host por su IP de red bridge. La IP de una red *overlay* no responde;
+las de las bridge sí. Anotado porque la premisa contraria —"hay que agregar
+`ports: 127.0.0.1:5432:5432`"— ya circuló una vez y llevó a proponer un cambio
+al compose que habría expuesto la base sin ninguna necesidad.
+
+Después de aplicarlas, la comprobación:
+
+```sql
+select count(*) from supabase_migrations.schema_migrations;   -- 30
+select public from storage.buckets where id = 'whatsapp-media'; -- false
+select public.agent_can_run();                                 -- true
+```
+
+Contá también los ficheros de `supabase/migrations/` del CRM y comparalos con
+ese 30: si no coinciden, quedaron migraciones sin aplicar.
+
+Dos cosas que **no** se corren nunca contra esta base: `supabase db reset`
+(borra todo) y `supabase/seed.sql` (crea usuarios de demostración con una
+contraseña publicada en un repositorio público).
