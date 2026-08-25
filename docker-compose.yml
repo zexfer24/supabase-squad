@@ -33,6 +33,12 @@ services:
     container_name: supabase-studio
     image: supabase/studio:2026.08.03-sha-022b374
     restart: unless-stopped
+    # SBK: interval de 30s en vez de los 5s del oficial, en este y en los
+    # otros cinco healthchecks que venían a 5s. Cada chequeo es un exec de
+    # docker (dockerd+containerd+runc): a 5s eran ~81 ejecuciones por minuto
+    # y ~28 % de CPU del runtime EN REPOSO, medidos en el VPS. Con 30s el
+    # arranque no se enlentece: start_interval mantiene los 5s durante el
+    # start_period, que es cuando importa detectar rápido que ya está listo.
     healthcheck:
       test:
         [
@@ -40,9 +46,10 @@ services:
           "node -e \"fetch('http://localhost:3000/api/platform/profile').then((r) => {if (r.status !== 200) throw new Error(r.status)})\""
         ]
       timeout: 10s
-      interval: 5s
+      interval: 30s
       retries: 3
       start_period: 20s
+      start_interval: 5s
     environment:
       # Listen on all IPv4 interfaces
       HOSTNAME: "0.0.0.0"
@@ -147,8 +154,10 @@ services:
           "http://localhost:9999/health"
         ]
       timeout: 5s
-      interval: 5s
+      interval: 30s
       retries: 3
+      start_period: 30s
+      start_interval: 5s
     depends_on:
       db:
         # Disable this if you are using an external Postgres database
@@ -284,9 +293,11 @@ services:
         condition: service_healthy
     healthcheck:
       test: [ "CMD", "postgrest", "--ready" ]
-      interval: 5s
+      interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 30s
+      start_interval: 5s
     environment:
       PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}
       PGRST_DB_SCHEMAS: ${PGRST_DB_SCHEMAS}
@@ -382,9 +393,10 @@ services:
           "http://storage:5000/status"
         ]
       timeout: 5s
-      interval: 5s
+      interval: 30s
       retries: 3
       start_period: 10s
+      start_interval: 5s
     environment:
       ANON_KEY: ${ANON_KEY}
       SERVICE_KEY: ${SERVICE_ROLE_KEY}
@@ -443,8 +455,10 @@ services:
           "health"
         ]
       timeout: 5s
-      interval: 5s
+      interval: 30s
       retries: 3
+      start_period: 30s
+      start_interval: 5s
     environment:
       IMGPROXY_BIND: ":5001"
       IMGPROXY_LOCAL_FILESYSTEM_ROOT: /
@@ -516,9 +530,14 @@ services:
         "-h",
         "localhost"
         ]
-      interval: 5s
+      interval: 30s
       timeout: 5s
       retries: 10
+      # SBK: de la base dependen todos los service_healthy del stack — el
+      # start_interval es lo que evita que subir el interval retrase el
+      # arranque completo.
+      start_period: 60s
+      start_interval: 5s
     environment:
       POSTGRES_HOST: /var/run/postgresql
       PGPORT: ${POSTGRES_PORT}

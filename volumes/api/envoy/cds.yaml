@@ -55,7 +55,21 @@ resources:
         unhealthy_threshold: 3
         healthy_threshold: 2
         http_health_check:
-          path: /
+          # SBK: el compose oficial trae `/`, y `GET /` en PostgREST genera el
+          # OpenAPI completo con una introspección recursiva del esquema que
+          # NO se cachea: medida en 1,3-2 s en reposo y 3 s + HTTP 500 bajo
+          # carga (la mata el statement_timeout de 3 s del rol anon). Cada 5
+          # segundos, era la consulta más cara de toda la base (7,7 horas de
+          # CPU en pg_stat_statements) y un bucle que se realimenta: al
+          # fallar, Envoy marca el cluster degradado y reintenta.
+          #
+          # Esta ruta cuesta 48 ms medidos: una consulta trivial e indexada
+          # que además verifica de verdad el camino hasta la base. No se usa
+          # el admin server de PostgREST (/live en el puerto 3001) a
+          # propósito: está atado a localhost para el healthcheck del propio
+          # contenedor, y abrirlo a la red de contenedores expondría /config,
+          # que vuelca jwt-secret y db-uri.
+          path: /agent_settings?limit=0
     circuit_breakers:
       thresholds:
         - priority: DEFAULT
