@@ -21,6 +21,19 @@
 #
 #   5. Sin el volumen `deno-cache`, que era solo de Edge Functions.
 #
+#   6. Techos de recursos en todos los servicios (deploy.resources.limits) y
+#      prioridad de CPU para la base. Antes nada tenía límite: un proceso
+#      desbocado se llevaba el VPS entero (pasó con la introspección de
+#      PostgREST: 7,9 h de CPU al día). Los techos están holgados a propósito
+#      —suman más que la máquina (6 vCPU / 12 GB)—: no reparten, contienen.
+#      La reserva de CPU real la da `cpu_shares` en `db` (el doble del resto):
+#      bajo contención, Postgres es el que no puede quedarse sin aire. Las
+#      `reservations.memory` avisan al scheduler qué es lo mínimo de cada uno.
+#
+#   7. Studio y meta en el perfil `admin`: nadie los usa en el día a día (ver
+#      comentario en `studio`). `docker compose --profile admin up -d studio
+#      meta` los levanta cuando toca administrar la base.
+#
 # Los secretos NO viven acá: se pegan en la pestaña Environment de Dokploy.
 # `.env.example` lleva los nombres con los valores vacíos.
 # =============================================================================
@@ -33,6 +46,24 @@ services:
     container_name: supabase-studio
     image: supabase/studio:2026.08.03-sha-022b374
     restart: unless-stopped
+    # SBK: perfil opcional. Medido en el VPS: cero peticiones en 30 minutos
+    # (no está publicado, se entra por túnel SSH) y aun así 205 MB de RAM —
+    # y `meta`, que solo existe para Studio, saltaba al 93 % de CPU con cada
+    # healthcheck. Un `docker compose up -d` normal ya no los levanta; para
+    # administrar la base:
+    #
+    #   docker compose --profile admin up -d studio meta
+    #   docker compose --profile admin stop studio meta   # al terminar
+    #
+    # Con Studio apagado, Envoy responde 503 solo en las rutas del panel; el
+    # API del CRM no pasa por ahí. Es el mismo comportamiento ya probado del
+    # cluster `functions`, que apunta a un servicio que no existe.
+    profiles: ["admin"]
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512M
     # SBK: interval de 30s en vez de los 5s del oficial, en este y en los
     # otros cinco healthchecks que venían a 5s. Cada chequeo es un exec de
     # docker (dockerd+containerd+runc): a 5s eran ~81 ejecuciones por minuto
@@ -115,9 +146,16 @@ services:
       interval: 10s
       timeout: 5s
       retries: 3
-    depends_on:
-      studio:
-        condition: service_healthy
+    # SBK: sin `depends_on: studio`. Studio quedó en el perfil `admin` y un
+    # depends_on hacia un servicio desactivado impide levantar el stack. El
+    # gateway no lo necesita para arrancar: solo enruta hacia él cuando está.
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 512M
+        reservations:
+          memory: 128M
     # SBK: sin `ports:`. Traefik ya ocupa 80 y 443, y publica este servicio por
     # el dominio configurado en el panel, contra el puerto 8000 del contenedor.
     volumes:
@@ -141,6 +179,13 @@ services:
     container_name: supabase-auth
     image: supabase/gotrue:v2.189.0
     restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 384M
+        reservations:
+          memory: 64M
     networks:
       - default
     healthcheck:
@@ -285,6 +330,16 @@ services:
     container_name: supabase-rest
     image: postgrest/postgrest:v14.12
     restart: unless-stopped
+    # SBK: PostgREST es quien serializa cada respuesta del CRM — que le
+    # sobre CPU dentro de su techo, y techo de memoria porque su pool y su
+    # caché de esquema son acotados.
+    deploy:
+      resources:
+        limits:
+          cpus: "3"
+          memory: 768M
+        reservations:
+          memory: 128M
     networks:
       - default
     depends_on:
@@ -304,6 +359,12 @@ services:
       PGRST_DB_MAX_ROWS: ${PGRST_DB_MAX_ROWS:-1000}
       PGRST_DB_EXTRA_SEARCH_PATH: ${PGRST_DB_EXTRA_SEARCH_PATH:-public}
       PGRST_DB_ANON_ROLE: anon
+
+      # SBK: sin definir usaba el default de 10 conexiones, que bajo carga
+      # hacía cola con las consultas resueltas en milisegundos. 20 deja aire
+      # de sobra: Postgres tiene max_connections=100 y el stack completo usa
+      # ~34.
+      PGRST_DB_POOL: ${PGRST_DB_POOL:-20}
 
       PGRST_ADMIN_SERVER_PORT: 3001
       PGRST_ADMIN_SERVER_HOST: localhost
@@ -326,6 +387,13 @@ services:
     container_name: realtime-dev.supabase-realtime
     image: supabase/realtime:v2.102.3
     restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1G
+        reservations:
+          memory: 256M
     networks:
       - default
     depends_on:
@@ -374,6 +442,13 @@ services:
     container_name: supabase-storage
     image: supabase/storage-api:v1.60.4
     restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 768M
+        reservations:
+          memory: 128M
     depends_on:
       db:
         # Disable this if you are using an external Postgres database
@@ -442,6 +517,15 @@ services:
     container_name: supabase-imgproxy
     image: darthsim/imgproxy:v3.30.1
     restart: unless-stopped
+    # SBK: transformar imágenes da picos legítimos de CPU; el techo evita que
+    # una foto enorme se coma la máquina.
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 1G
+        reservations:
+          memory: 64M
     networks:
       - default
     volumes:
@@ -470,6 +554,14 @@ services:
     container_name: supabase-meta
     image: supabase/postgres-meta:v0.96.6
     restart: unless-stopped
+    # SBK: solo existe para Studio, así que comparte su perfil (ver el
+    # comentario en `studio`).
+    profiles: ["admin"]
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 384M
     networks:
       - default
     depends_on:
@@ -495,8 +587,17 @@ services:
     # To upgrade an existing Postgres 15 database in place, see utils/upgrade-pg17.sh.
     image: supabase/postgres:17.6.1.136
     restart: unless-stopped
-    # SBK: solo en la red interna. La base no tiene salida a internet ni la
-    # alcanza Traefik; se llega por túnel SSH o desde los otros contenedores.
+    # SBK: la base es el servicio que no puede quedarse sin aire. Sin techo de
+    # CPU y con el doble de cpu_shares que el resto: bajo contención gana ella.
+    # El techo de memoria es holgado (shared_buffers=1G más el page cache, que
+    # el cgroup también cuenta); la reserva marca su mínimo vital.
+    cpu_shares: 2048
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+        reservations:
+          memory: 2G
     networks:
       - default
     volumes:
